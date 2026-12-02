@@ -35,41 +35,42 @@
           <div class="filters-period">
             <span>Период</span>
             <div class="dm-segment" id="period-types">
-              <button type="button" data-on="true">Месяц</button>
-              <button type="button" data-on="false">Квартал</button>
-              <button type="button" data-on="false">Год</button>
-              <button type="button" data-on="false">1,5 года</button>
+              <button type="button" data-type="month" data-on="false">Месяц</button>
+              <button type="button" data-type="quarter" data-on="false">Квартал</button>
+              <button type="button" data-type="year" data-on="false">Год</button>
+              <button type="button" data-type="eighteen_months" data-on="true">Весь</button>
             </div>
           </div>
-          <label class="field">
-            <span>Месяц №4</span>
-            <select class="dm-select" id="period-select"></select>
-          </label>
+          <div class="field">
+            <span id="period-field-label">Интервал</span>
+            <button type="button" class="dm-period-btn" id="period-btn">Весь период</button>
+          </div>
           <label class="field">
             <span>Город</span>
-            <select class="dm-select" disabled>
-              <option selected>Все</option>
-              <option>Тюмень</option>
-              <option>Челябинск</option>
-              <option>Екатеринбург</option>
+            <select class="dm-select" id="city-select">
+              <option value="all" selected>Все</option>
+              <option value="Тюмень">Тюмень</option>
+              <option value="Челябинск">Челябинск</option>
+              <option value="Екатеринбург">Екатеринбург</option>
             </select>
           </label>
           <label class="field">
             <span>Тип</span>
-            <select class="dm-select" disabled>
-              <option selected>Все</option>
-              <option>Себестоимость</option>
-              <option>Прочие расходы</option>
+            <select class="dm-select" id="kind-select">
+              <option value="all" selected>Все</option>
+              <option value="cost">Себестоимость</option>
+              <option value="other">Прочие расходы</option>
             </select>
           </label>
           <label class="field">
             <span>Касса / безнал</span>
-            <select class="dm-select" disabled>
-              <option selected>Все</option>
-              <option>Касса</option>
-              <option>Безнал</option>
+            <select class="dm-select" id="channel-select">
+              <option value="all" selected>Все</option>
+              <option value="cash">Касса</option>
+              <option value="bank">Безнал</option>
             </select>
           </label>
+          <div id="period-pop" hidden></div>
         </div>
       </div>
 

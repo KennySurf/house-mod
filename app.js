@@ -1,11 +1,24 @@
 const moneyFmt = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const intFmt = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const pctFmt = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 });
+
+const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
+const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const PERIOD_RE = /(\d{2})\.(\d{2})\s*[-–]\s*(\d{2})\.(\d{2})/;
+const COST = new Set(["11", "12", "13", "14", "15", "16"]);
 
 const state = {
   tab: "balance",
+  periodType: "eighteen_months",
+  period: "01.07-31.07",
+  city: "all",
+  expenseKind: "all",
+  channel: "all",
+  pickerOpen: false,
   lineId: null,
   house: null,
   objectsView: "cards",
+  houseSort: null,
   collapsed: {},
   expandedRoles: {},
 };
@@ -50,6 +63,14 @@ const PACKS = [
   { key: "comfort", label: "комфорт" },
   { key: "warm", label: "тёплый контур" },
   { key: "ceilingsExtra", label: "потолки 3 м" },
+];
+const HOUSE_COLS = [
+  { id: "number", label: "№" },
+  { id: "client", label: "Клиент" },
+  { id: "status", label: "Статус" },
+  { id: "amount", label: "Сумма", align: "right" },
+  { id: "moneyIn", label: "Деньги" },
+  { id: "party", label: "Партия" },
 ];
 
 function parseAmount(value) {
@@ -100,6 +121,13 @@ function moneyTone(amount, kind) {
   return amount > 0 ? "neg" : "fact";
 }
 
+function toneColor(tone) {
+  if (tone === "pos") return "var(--color-positive)";
+  if (tone === "neg") return "var(--color-negative)";
+  if (tone === "fact") return "var(--color-text)";
+  return "var(--muted-foreground)";
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -118,6 +146,141 @@ function rowsLabel(count) {
   if (ten === 1 && hundred !== 11) return `${count} строка`;
   if (ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14)) return `${count} строки`;
   return `${count} строк`;
+}
+
+function monthNum(label) {
+  const found = PERIOD_RE.exec(label || "");
+  if (!found) return null;
+  const month = Number(found[2]);
+  return month >= 1 && month <= 12 ? month : null;
+}
+
+function monthTitle(label) {
+  const month = monthNum(label);
+  if (!month) return label || "";
+  const name = MONTHS[month - 1];
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function dataYear(asOf) {
+  if (!asOf) return 2026;
+  const year = new Date(asOf).getFullYear();
+  return Number.isFinite(year) ? year : 2026;
+}
+
+function bounds(label, year) {
+  const found = PERIOD_RE.exec(label);
+  if (!found) return null;
+  return { from: `${found[1]}.${found[2]}.${year}`, to: `${found[3]}.${found[4]}.${year}` };
+}
+
+function byMonth(periods) {
+  const map = new Map();
+  for (const period of periods) {
+    const month = monthNum(period);
+    if (month) map.set(month, period);
+  }
+  return map;
+}
+
+function optionFrom(periods, months, title, year) {
+  const map = byMonth(periods);
+  const labels = months.map((month) => map.get(month)).filter(Boolean);
+  if (!labels.length) return null;
+  const start = bounds(labels[0], year);
+  const end = bounds(labels[labels.length - 1], year);
+  if (!start || !end) return null;
+  return {
+    value: labels[labels.length - 1],
+    title,
+    fromLabel: start.from,
+    toLabel: end.to,
+    months: labels.map((item) => monthNum(item)),
+  };
+}
+
+function rangeOptions(type, periods, year) {
+  if (!periods.length) return [];
+  if (type === "month") {
+    return periods.map((value) => optionFrom(periods, [monthNum(value)], monthTitle(value), year)).filter(Boolean);
+  }
+  if (type === "quarter") {
+    const options = [];
+    [
+      { start: 1, title: `1 кв. ${year}` },
+      { start: 4, title: `2 кв. ${year}` },
+      { start: 7, title: `3 кв. ${year}` },
+      { start: 10, title: `4 кв. ${year}` },
+    ].forEach(({ start, title }) => {
+      const months = [start, start + 1, start + 2];
+      const map = byMonth(periods);
+      if (!months.every((month) => map.has(month))) return;
+      const option = optionFrom(periods, months, title, year);
+      if (option) options.push(option);
+    });
+    return options;
+  }
+  if (type === "year") {
+    const option = optionFrom(periods, periods.map((item) => monthNum(item)).filter(Boolean), String(year), year);
+    return option ? [option] : [];
+  }
+  const option = optionFrom(periods, periods.map((item) => monthNum(item)).filter(Boolean), "Весь период", year);
+  return option ? [option] : [];
+}
+
+function snapPeriod(type, period, periods, year) {
+  if (!periods.length) return null;
+  const options = rangeOptions(type, periods, year);
+  if (!options.length) return periods[periods.length - 1];
+  if (period && options.some((item) => item.value === period)) return period;
+  return options.find((item) => item.value === "01.07-31.07")?.value ?? options[options.length - 1].value;
+}
+
+function rangeFieldLabel(type) {
+  if (type === "quarter") return "Квартал";
+  if (type === "year") return "Год";
+  if (type === "eighteen_months") return "Интервал";
+  return "Месяц";
+}
+
+function windowSeries(series, period, periodType) {
+  if (!series.length) return [];
+  let end = series.findIndex((point) => point.period === period);
+  if (end < 0) end = series.length - 1;
+  if (periodType === "month") return series.slice(end, end + 1);
+  if (periodType === "eighteen_months") return series;
+  if (periodType === "quarter") {
+    const month = monthNum(series[end].period);
+    if (!month || month > 12) return series.slice(Math.max(0, end - 2), end + 1);
+    const startMonth = Math.floor((month - 1) / 3) * 3 + 1;
+    const wanted = new Set([startMonth, startMonth + 1, startMonth + 2]);
+    return series.filter((item) => wanted.has(monthNum(item.period)));
+  }
+  return series.slice(Math.max(0, end - 11), end + 1);
+}
+
+function currentBalance() {
+  return window.DEMO.balances[state.period] ?? null;
+}
+
+function signed(value) {
+  if (value > 0) return "+";
+  if (value < 0) return "−";
+  return "";
+}
+
+function metricDelta(current, previous, direction) {
+  const now = typeof current === "number" ? current : parseAmount(current);
+  const was = typeof previous === "number" ? previous : parseAmount(previous);
+  if (now == null || was == null) return null;
+  const diff = now - was;
+  const tone = diff === 0 ? "fact" : (direction === "up-good") === diff > 0 ? "pos" : "neg";
+  let text = `${signed(diff)}${formatMoney(Math.abs(diff))}`;
+  if (was !== 0) {
+    const percent = (diff / was) * 100;
+    text += ` · ${signed(percent)}${pctFmt.format(Math.abs(percent))}%`;
+  }
+  return { text, tone };
 }
 
 function blockId(line, previous) {
@@ -174,13 +337,25 @@ function notesHtml(notes) {
   return (notes || []).map((note) => `<div class="note">${escapeHtml(note)}</div>`).join("");
 }
 
-function kpiCard(title, value, tone) {
-  const color =
-    tone === "pos" ? "var(--color-positive)" : tone === "neg" ? "var(--color-negative)" : "var(--color-text)";
-  return `<div class="surface kpi-card"><div class="kpi-title">${escapeHtml(title)}</div><div class="kpi-value" style="color:${color}">${escapeHtml(value)}</div></div>`;
+function balanceNotes(data) {
+  const notes = [...(data.filterNotes || [])];
+  if (state.city !== "all") notes.push("баланс №4 не делится по городам, фильтр города не применён");
+  if (state.expenseKind !== "all") notes.push("фильтр «себестоимость / прочие» режет только провал в платежи, итоги №4 не пересчитаны");
+  if (state.channel !== "all") notes.push("касса / безнал режет только ленту платежей, не строки №4");
+  return notes;
 }
 
-function drawChart(series) {
+function periodRangeNote() {
+  if (state.periodType === "month" || !state.period) return "";
+  return `<div class="note">В таблицах и KPI показан последний месяц диапазона — ${escapeHtml(monthTitle(state.period))}.</div>`;
+}
+
+function kpiCard(title, value, tone, delta, fullTitle) {
+  const deltaTone = delta ? toneColor(delta.tone) : "var(--muted-foreground)";
+  return `<div class="surface dm-kpi-card"><div class="dm-kpi-label" title="${escapeHtml(fullTitle || title)}">${escapeHtml(title)}</div><div class="dm-kpi-metric" style="color:${toneColor(tone || "fact")}" title="${escapeHtml(value)}">${escapeHtml(value)}</div><div class="dm-kpi-delta" style="color:${deltaTone}" title="${escapeHtml(delta?.text || "")}">${delta ? escapeHtml(delta.text) : "&nbsp;"}</div></div>`;
+}
+
+function drawChart(series, activePeriod) {
   const width = 1040;
   const height = 300;
   const pad = { l: 78, r: 18, t: 18, b: 36 };
@@ -205,7 +380,17 @@ function drawChart(series) {
     return `<line x1="${pad.l}" y1="${yy}" x2="${width - pad.r}" y2="${yy}" stroke="var(--color-neutral-300)" stroke-opacity="0.6"/><text x="${pad.l - 8}" y="${Number(yy) + 4}" text-anchor="end" font-size="11" fill="var(--muted-foreground)">${escapeHtml(formatMoney(value))}</text>`;
   }).join("");
   const labels = series
-    .map((point, i) => `<text x="${x(i)}" y="${height - 10}" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">${escapeHtml(point.period ?? "")}</text>`)
+    .map((point, i) => {
+      const active = point.period === activePeriod;
+      return `<text data-chart-period="${escapeHtml(point.period)}" x="${x(i)}" y="${height - 10}" text-anchor="middle" font-size="11" font-weight="${active ? 700 : 500}" fill="${active ? "var(--color-text)" : "var(--muted-foreground)"}" style="cursor:pointer">${escapeHtml(monthTitle(point.period))}</text>`;
+    })
+    .join("");
+  const hits = series
+    .map((point, i) => {
+      const left = series.length <= 1 ? pad.l : i === 0 ? pad.l : (x(i - 1) + x(i)) / 2;
+      const right = series.length <= 1 ? width - pad.r : i === series.length - 1 ? width - pad.r : (x(i) + x(i + 1)) / 2;
+      return `<rect data-chart-period="${escapeHtml(point.period)}" x="${left}" y="${pad.t}" width="${Math.max(8, right - left)}" height="${innerH}" fill="transparent" style="cursor:pointer"/>`;
+    })
     .join("");
   const paths = keys
     .map((key) => {
@@ -220,16 +405,15 @@ function drawChart(series) {
         .map((point, i) => {
           const v = parseAmount(point[key.name]);
           if (v == null) return "";
-          return `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${key.color}"><title>${escapeHtml(key.label)} · ${escapeHtml(point.period)} · ${escapeHtml(formatMoney(v))}</title></circle>`;
+          return `<circle data-chart-period="${escapeHtml(point.period)}" cx="${x(i)}" cy="${y(v)}" r="3.5" fill="${key.color}" style="cursor:pointer"><title>${escapeHtml(key.label)} · ${escapeHtml(monthTitle(point.period))} · ${escapeHtml(formatMoney(v))}</title></circle>`;
         })
         .join("");
       return `<polyline fill="none" stroke="${key.color}" stroke-width="2.2" points="${pts.join(" ")}" />${dots}`;
     })
     .join("");
-  const legend = keys
-    .map((key) => `<span><i style="background:${key.color}"></i>${key.label}</span>`)
-    .join("");
-  return `<div class="chart-legend">${legend}</div><div class="chart-host"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Динамика баланса и ДДС">${grid}${paths}${labels}</svg></div>`;
+  const legend = keys.map((key) => `<span><i style="background:${key.color}"></i>${key.label}</span>`).join("");
+  if (!series.length) return `<div class="muted">Нет помесячных блоков №4 для графика.</div>`;
+  return `<div class="chart-legend">${legend}</div><div class="chart-host"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Динамика баланса и ДДС">${grid}${hits}${paths}${labels}</svg></div>`;
 }
 
 function linesTable(lines) {
@@ -257,9 +441,24 @@ function linesTable(lines) {
   return `<div class="dm-table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
+function filterPayments(data) {
+  if (!data || data.kind === "report3") return data;
+  let payments = data.payments || [];
+  if (state.channel === "cash" || state.channel === "bank") {
+    payments = payments.filter((row) => row.channel === state.channel);
+  }
+  if (state.expenseKind === "cost") {
+    payments = payments.filter((row) => COST.has(row.articleCode || ""));
+  } else if (state.expenseKind === "other") {
+    payments = payments.filter((row) => !COST.has(row.articleCode || ""));
+  }
+  return { ...data, payments };
+}
+
 function paymentsPanel(lineId) {
-  const data = window.DEMO.payments[lineId];
-  if (!data) return "";
+  const raw = (window.DEMO.payments[state.period] || {})[lineId];
+  if (!raw) return "";
+  const data = filterPayments(raw);
   const report3 = data.kind === "report3";
   const sub = report3
     ? `расшифровка листа «Отчет №3» · ${data.monthLabel ?? data.period}`
@@ -289,33 +488,45 @@ function paymentsPanel(lineId) {
 }
 
 function renderBalance() {
-  const data = window.DEMO.balance;
+  const data = currentBalance();
+  if (!data) return `<div class="muted">Нет блока №4 за выбранный период.</div>`;
   const profit = parseAmount(data.kpi.monthProfit);
   const debt = parseAmount(data.kpi.materialsDebt);
+  const prev = data.kpi.compare;
   const groups = groupLines(data.lines);
-  const blocks = groups
-    .map((group) => {
-      const shown = state.collapsed[group.id] !== true;
-      return `<div class="panel"><button type="button" class="block-toggle" data-block="${group.id}"><span>${escapeHtml(group.title)}</span><span class="count">${shown ? "свернуть" : rowsLabel(group.lines.length)}</span></button>${shown ? linesTable(group.lines) : ""}</div>`;
-    })
-    .join("");
+  const blocks = groups.length
+    ? groups
+        .map((group) => {
+          const shown = state.collapsed[group.id] !== true;
+          return `<div class="panel"><button type="button" class="block-toggle" data-block="${group.id}"><span>${escapeHtml(group.title)}</span><span class="count">${shown ? "свернуть" : rowsLabel(group.lines.length)}</span></button>${shown ? linesTable(group.lines) : ""}</div>`;
+        })
+        .join("")
+    : `<div class="muted">Нет строк отчёта №4 за выбранный месяц.</div>`;
+  const compare = data.kpi.comparePeriod
+    ? `<div class="dm-kpi-compare-note">сравнение с ${escapeHtml(monthTitle(data.kpi.comparePeriod))}</div>`
+    : "";
+  const series = windowSeries(window.DEMO.series || [], data.period, state.periodType);
   return `
-    ${notesHtml(data.filterNotes)}
-    <div class="kpi-grid">
-      ${kpiCard("Подписано контрактов", formatMoney(data.kpi.signedContracts))}
-      ${kpiCard("Касса + РС", formatMoney(data.kpi.cashAndBank), "fact")}
-      ${kpiCard("Задолженность по материалам", formatMoney(data.kpi.materialsDebt), moneyTone(debt, "debt"))}
-      ${kpiCard("Прибыль за месяц", formatMoney(data.kpi.monthProfit), moneyTone(profit, "profit"))}
-      ${kpiCard("Незакрытые объекты", formatCount(data.kpi.openHouses))}
+    ${notesHtml(balanceNotes(data))}
+    ${periodRangeNote()}
+    <div>
+      ${compare}
+      <div class="dm-kpi-cards">
+        ${kpiCard("Подписано контрактов", formatMoney(data.kpi.signedContracts), "fact", metricDelta(data.kpi.signedContracts, prev?.signedContracts, "up-good"))}
+        ${kpiCard("Касса + РС", formatMoney(data.kpi.cashAndBank), "fact", metricDelta(data.kpi.cashAndBank, prev?.cashAndBank, "up-good"))}
+        ${kpiCard("Задолженность по мат.", formatMoney(data.kpi.materialsDebt), moneyTone(debt, "debt"), metricDelta(data.kpi.materialsDebt, prev?.materialsDebt, "down-good"), "Задолженность по материалам")}
+        ${kpiCard("Прибыль за месяц", formatMoney(data.kpi.monthProfit), moneyTone(profit, "profit"), metricDelta(data.kpi.monthProfit, prev?.monthProfit, "up-good"))}
+        ${kpiCard("Незакрытые объекты", formatCount(data.kpi.openHouses))}
+      </div>
     </div>
     <div class="panel" style="margin-bottom:16px">
       <div class="chart-head">
         <h2>Динамика баланса и ДДС</h2>
         <span class="note" style="margin:0">${escapeHtml(data.sourceSheet ?? "")}</span>
       </div>
-      ${drawChart(data.series)}
+      ${drawChart(series, data.period)}
     </div>
-    <div class="caption">Активы и пассивы · ${escapeHtml(data.period)}</div>
+    <div class="caption">Активы и пассивы · ${escapeHtml(monthTitle(data.period))}</div>
     <div class="dm-balance-grid">${blocks}</div>
     <div class="hint">Строка с кодом статьи открывает платежи. «Сумма по отчету №3» — расшифровку листа.</div>
     ${state.lineId ? paymentsPanel(state.lineId) : ""}
@@ -327,6 +538,47 @@ function sortHouses(houses) {
     if (a.closed !== b.closed) return a.closed ? 1 : -1;
     return Number(a.number) - Number(b.number) || String(a.number).localeCompare(String(b.number), "ru");
   });
+}
+
+function houseText(value) {
+  return (value ?? "").trim();
+}
+
+function compareHouses(a, b, col, dir) {
+  const sign = dir === "asc" ? 1 : -1;
+  let left;
+  let right;
+  if (col === "number") {
+    const na = Number(a.number);
+    const nb = Number(b.number);
+    left = Number.isFinite(na) ? na : a.number;
+    right = Number.isFinite(nb) ? nb : b.number;
+  } else if (col === "amount") {
+    left = parseAmount(a.amount);
+    right = parseAmount(b.amount);
+  } else if (col === "moneyIn") {
+    const iso = (value) => {
+      if (!value) return null;
+      const found = String(value).match(/^(\d{4}-\d{2}-\d{2})/);
+      return found ? Date.parse(found[1]) : String(value).toLocaleLowerCase();
+    };
+    left = iso(a.moneyIn);
+    right = iso(b.moneyIn);
+  } else if (col === "client") {
+    left = houseText(a.client).toLocaleLowerCase("ru");
+    right = houseText(b.client).toLocaleLowerCase("ru");
+  } else if (col === "status") {
+    left = houseText(a.status).toLocaleLowerCase("ru");
+    right = houseText(b.status).toLocaleLowerCase("ru");
+  } else {
+    left = houseText(a.party).toLocaleLowerCase("ru");
+    right = houseText(b.party).toLocaleLowerCase("ru");
+  }
+  if (left == null && right == null) return 0;
+  if (left == null) return 1;
+  if (right == null) return -1;
+  if (typeof left === "number" && typeof right === "number") return (left - right) * sign;
+  return String(left).localeCompare(String(right), "ru", { numeric: true }) * sign;
 }
 
 function houseDetail(house) {
@@ -360,66 +612,70 @@ function houseDetail(house) {
 
 function renderObjects() {
   const data = window.DEMO.objects;
-  const houses = sortHouses(data.houses);
+  const base = sortHouses(data.houses);
+  const houses = state.houseSort ? [...base].sort((a, b) => compareHouses(a, b, state.houseSort.col, state.houseSort.dir)) : base;
   const current = houses.find((house) => house.number === state.house) ?? null;
   const cards = houses
     .map((house) => {
       const on = house.number === state.house;
-      return `<button type="button" class="house-card" data-house="${escapeHtml(house.number)}" data-on="${on}">
+      return `<button type="button" class="dm-house-card" data-house="${escapeHtml(house.number)}" data-on="${on}">
         <div class="house-card-top"><span class="house-no">№ ${escapeHtml(house.number)}</span><span class="house-status" style="color:${statusColor(house.status, house.closed)}">${escapeHtml(house.status ?? "без статуса")}</span></div>
         <div class="house-client">${escapeHtml(house.client ?? "клиент не указан")}</div>
         <div class="house-meta"><span>сумма ${escapeHtml(formatMoney(house.amount))}</span><span>деньги ${escapeHtml(formatMoneyIn(house.moneyIn))}</span><span>${escapeHtml(house.party ?? "партия не указана")}</span></div>
       </button>`;
     })
     .join("");
-  const table = `<div class="dm-table-wrap"><table><thead><tr><th style="text-align:left">№</th><th style="text-align:left">Клиент</th><th style="text-align:left">Статус</th><th class="dm-num">Сумма</th><th style="text-align:left">Деньги</th><th style="text-align:left">Партия</th></tr></thead><tbody>${houses
+  const head = HOUSE_COLS.map((col) => {
+    const active = state.houseSort?.col === col.id;
+    const mark = active ? (state.houseSort.dir === "asc" ? "↑" : "↓") : "";
+    return `<th style="${col.align === "right" ? "text-align:right" : ""}"><button type="button" class="dm-house-sort" data-house-sort="${col.id}" data-on="${active}" aria-sort="${active ? (state.houseSort.dir === "asc" ? "ascending" : "descending") : "none"}">${escapeHtml(col.label)}<span class="dm-house-sort-mark" aria-hidden="true">${mark}</span></button></th>`;
+  }).join("");
+  const table = `<table class="dm-house-table"><thead><tr>${head}</tr></thead><tbody>${houses
     .map((house) => {
       const on = house.number === state.house;
-      return `<tr class="clickable ${on ? "row-active" : ""}" data-house="${escapeHtml(house.number)}"><td>${escapeHtml(house.number)}</td><td>${escapeHtml(house.client ?? "—")}</td><td style="color:${statusColor(house.status, house.closed)};font-weight:600">${escapeHtml(house.status ?? "—")}</td><td class="dm-num">${escapeHtml(formatMoney(house.amount))}</td><td>${escapeHtml(formatMoneyIn(house.moneyIn))}</td><td>${escapeHtml(house.party ?? "—")}</td></tr>`;
+      return `<tr data-on="${on}" data-house="${escapeHtml(house.number)}" style="cursor:pointer"><td>${escapeHtml(house.number)}</td><td>${escapeHtml(house.client ?? "—")}</td><td style="color:${statusColor(house.status, house.closed)};font-weight:600">${escapeHtml(house.status ?? "—")}</td><td style="text-align:right">${escapeHtml(formatMoney(house.amount))}</td><td>${escapeHtml(formatMoneyIn(house.moneyIn))}</td><td>${escapeHtml(house.party ?? "—")}</td></tr>`;
     })
-    .join("")}</tbody></table></div>`;
+    .join("")}</tbody></table>`;
+  const notes = [...(data.filterNotes || [])];
+  if (state.city !== "all") notes.push("у домов календаря город не записан, фильтр города не применён");
   return `
-    ${notesHtml(data.filterNotes)}
+    ${notesHtml(notes)}
+    ${periodRangeNote()}
     <div class="objects-head">
-      <div><b>${escapeHtml(formatCount(data.openCount))}</b> незакрытых · ${houses.length} в календаре</div>
+      <div><b>${escapeHtml(formatCount(data.openCount))}</b> незакрытых · ${base.length} в календаре</div>
       <div style="display:flex;gap:8px">
         <button type="button" class="dm-tab" data-objects-view="cards" data-on="${state.objectsView === "cards"}" style="font-size:13px;padding:7px 14px">Карточки</button>
         <button type="button" class="dm-tab" data-objects-view="table" data-on="${state.objectsView === "table"}" style="font-size:13px;padding:7px 14px">Таблица</button>
       </div>
     </div>
-    <div class="panel">${state.objectsView === "cards" ? `<div class="house-grid">${cards}</div>` : table}</div>
+    <div class="panel"><div class="dm-objects-board">${state.objectsView === "cards" ? `<div class="dm-house-cards">${cards}</div>` : table}</div></div>
     ${current ? houseDetail(current) : ""}
   `;
 }
 
 function renderPayroll() {
-  const data = window.DEMO.payroll;
-  const PREVIEW = 4;
+  const data = window.DEMO.payroll[state.period];
+  if (!data) return `<div class="muted">Нет мотивации за выбранный период.</div>`;
+  const notes = [...data.filterNotes];
+  if (state.city !== "all" && !notes.some((note) => note.includes("городам"))) {
+    notes.unshift("мотивация не делится по городам, фильтр города не применён");
+  }
+  const chevron = (open, role) =>
+    `<button type="button" class="dm-payroll-chevron" aria-label="${open ? "Свернуть" : "Раскрыть"} ${escapeHtml(role)}"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style="${open ? "transform:rotate(180deg)" : ""}"><path d="M4.5 7.2 9 11.2 13.5 7.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
   const roles = data.roles
     .map((role) => {
       const expanded = Boolean(state.expandedRoles[role.role]);
-      const hidden = Math.max(0, role.kpis.length - PREVIEW);
-      const rows = expanded ? role.kpis : role.kpis.slice(0, PREVIEW);
-      const fillers = expanded ? 0 : Math.max(0, PREVIEW - rows.length);
-      const kpiRows = rows
-        .map(
-          (kpi) =>
-            `<div class="dm-kpi-grid"><span class="dm-kpi-name" title="${escapeHtml(kpi.name)}">${escapeHtml(kpi.name)}</span><span class="dm-kpi-num">${escapeHtml(formatMoney(kpi.qty))}</span><span class="dm-kpi-num">${escapeHtml(formatMoney(kpi.rate))}</span><span class="dm-kpi-num">${escapeHtml(formatFact(kpi.amount, kpi.qty))}</span></div>`,
-        )
-        .join("");
-      const pads = Array.from({ length: fillers }, () => `<div class="dm-kpi-grid"></div>`).join("");
-      const more =
-        hidden > 0
-          ? `<button type="button" class="linkish" data-role="${escapeHtml(role.role)}">${expanded ? "свернуть" : `ещё ${hidden}`}</button>`
-          : "";
-      return `<article class="surface role-card">
-        <h3>${escapeHtml(role.role)}</h3>
-        <div class="role-sheet" title="${escapeHtml(role.sheet)}">${escapeHtml(role.sheet)}</div>
-        <div class="note" style="margin:0">Оклад</div>
-        <div class="role-salary">${escapeHtml(formatMoney(role.salary))}</div>
-        <div class="dm-kpi-grid dm-kpi-head"><span>KPI</span><span class="dm-kpi-num">Кол-во</span><span class="dm-kpi-num">Ставка</span><span class="dm-kpi-num">Сумма</span></div>
-        ${kpiRows}${pads}<div style="min-height:28px">${more}</div>
-      </article>`;
+      const canExpand = role.kpis.length > 0;
+      const details = expanded
+        ? `<tr class="dm-payroll-head"><td>KPI</td><td class="dm-payroll-num">Кол-во</td><td class="dm-payroll-num">Ставка</td><td class="dm-payroll-num">Сумма</td><td></td></tr>${role.kpis
+            .map(
+              (kpi) =>
+                `<tr class="dm-payroll-kpi"><td title="${escapeHtml(kpi.name)}">${escapeHtml(kpi.name)}</td><td class="dm-payroll-num" title="${escapeHtml(formatMoney(kpi.qty))}">${escapeHtml(formatMoney(kpi.qty))}</td><td class="dm-payroll-num" title="${escapeHtml(formatMoney(kpi.rate))}">${escapeHtml(formatMoney(kpi.rate))}</td><td class="dm-payroll-num" title="${escapeHtml(formatFact(kpi.amount, kpi.qty))}">${escapeHtml(formatFact(kpi.amount, kpi.qty))}</td><td></td></tr>`,
+            )
+            .join("")}`
+        : "";
+      const roleAttr = canExpand ? ` data-role="${escapeHtml(role.role)}" tabindex="0"` : "";
+      return `<tr class="dm-payroll-role" data-open="${expanded ? "true" : "false"}" data-expand="${canExpand ? "true" : "false"}"${roleAttr}><td title="${escapeHtml(role.sheet)}">${escapeHtml(role.role)}</td><td></td><td></td><td class="dm-payroll-num">${escapeHtml(formatMoney(role.salary))}</td><td class="dm-payroll-toggle">${canExpand ? chevron(expanded, role.role) : ""}</td></tr>${details}`;
     })
     .join("");
   const rates = `<section><h3 style="margin:0 0 10px;font-size:15px;font-family:var(--font-body)">Ставки сборки</h3><div class="dm-table-wrap"><table><thead><tr><th style="text-align:left">Модель</th><th class="dm-num">Площадь, м²</th><th class="dm-num">Цена за м²</th><th class="dm-num">ЗП бригады</th></tr></thead><tbody>${data.assemblyRates
@@ -436,7 +692,7 @@ function renderPayroll() {
         )
         .join("")}</tbody></table></div></section>`
     : `<section><h3 style="margin:0 0 10px;font-size:15px;font-family:var(--font-body)">Выплаты бригадам</h3><div class="muted" style="font-size:14px">За выбранный месяц выплат нет — не подставляем ноль.</div></section>`;
-  return `${notesHtml(data.filterNotes)}<div class="dm-role-grid">${roles}</div><div class="panel" style="margin-top:16px"><h2 class="section-title" style="margin-bottom:14px">Сборка</h2><div style="display:grid;gap:16px">${rates}${payouts}</div></div>`;
+  return `${notesHtml(notes)}${periodRangeNote()}<div class="panel"><div class="dm-table-wrap"><table class="dm-payroll-table"><colgroup><col><col style="width:110px"><col style="width:120px"><col style="width:140px"><col style="width:48px"></colgroup><tbody>${roles}</tbody></table></div></div><div class="panel" style="margin-top:16px"><h2 class="section-title" style="margin-bottom:14px">Сборка</h2><div style="display:grid;gap:16px">${rates}${payouts}</div></div>`;
 }
 
 function bedroomsLabel(value) {
@@ -450,31 +706,95 @@ function bedroomsLabel(value) {
   return value;
 }
 
+function pricePair(oldValue, newValue) {
+  const was = parseAmount(oldValue);
+  const now = parseAmount(newValue);
+  let delta = null;
+  if (was != null && now != null && was !== 0 && was !== now) {
+    const ratio = ((now - was) / was) * 100;
+    const sign = ratio > 0 ? "+" : "−";
+    delta = {
+      text: `${sign}${pctFmt.format(Math.abs(ratio))}%`,
+      color: ratio > 0 ? "var(--color-positive)" : "var(--color-negative)",
+    };
+  }
+  return { old: formatMoney(oldValue), next: formatMoney(newValue), delta };
+}
+
 function renderPrices() {
   const data = window.DEMO.prices;
-  const headPacks = PACKS.map((pack) => `<th colspan="2">${pack.label}</th>`).join("");
+  const notes = [...(data.filterNotes || [])];
+  if (state.city !== "all") notes.push("прайс домов не делится по городам; допы по городам в этот экран не входят");
+  const headPacks = PACKS.map((pack) => `<th colspan="2" style="text-align:center">${pack.label}</th>`).join("");
   const sub = PACKS.map(() => `<th class="dm-num">старые</th><th class="dm-num">с 01.07</th>`).join("");
   const rows = data.rows
     .map((row) => {
       const cells = PACKS.map((pack) => {
-        const oldValue = row.old?.[pack.key];
-        const next = row.new?.[pack.key];
-        const changed = oldValue != null && next != null && oldValue !== next;
-        const color = changed ? "var(--color-accent)" : "var(--color-text)";
-        return `<td class="dm-num" style="color:${color}">${escapeHtml(formatMoney(oldValue))}</td><td class="dm-num" style="color:${color}">${escapeHtml(formatMoney(next))}</td>`;
+        const pair = pricePair(row.old?.[pack.key], row.new?.[pack.key]);
+        const delta = pair.delta
+          ? `<span style="margin-left:8px;font-size:12px;font-weight:600;color:${pair.delta.color}">${escapeHtml(pair.delta.text)}</span>`
+          : "";
+        return `<td class="dm-num">${escapeHtml(pair.old)}</td><td class="dm-num" style="white-space:nowrap">${escapeHtml(pair.next)}${delta}</td>`;
       }).join("");
       return `<tr><td style="font-weight:600">${escapeHtml(row.model)}</td><td>${escapeHtml(bedroomsLabel(row.bedrooms))}</td>${cells}</tr>`;
     })
     .join("");
-  return `<div class="chip" style="margin-bottom:10px">справочный экран</div>${notesHtml(data.filterNotes)}<div class="panel"><h2 class="section-title" style="margin-bottom:14px">Прайс домов</h2><div class="dm-table-wrap prices-table"><table><thead><tr><th style="text-align:left" rowspan="2">Модель</th><th style="text-align:left" rowspan="2">Спальни</th>${headPacks}</tr><tr>${sub}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  return `<div class="chip" style="margin-bottom:10px">справочный экран</div>${notesHtml(notes)}<div class="panel"><h2 class="section-title" style="margin-bottom:14px">Прайс домов</h2><div class="dm-table-wrap prices-table"><table><thead><tr><th style="text-align:left" rowspan="2">Модель</th><th style="text-align:left" rowspan="2">Спальни</th>${headPacks}</tr><tr>${sub}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+function pickerHtml(options, current) {
+  const index = Math.max(0, options.findIndex((item) => item.value === current.value));
+  const prev = options[index - 1];
+  const next = options[index + 1];
+  const months = MONTHS_SHORT.map((name, i) => {
+    const month = i + 1;
+    const inRange = current.months.includes(month);
+    const available = options.some((item) => item.months.includes(month));
+    return `<div class="period-month" data-in="${inRange}" data-available="${available}">${name}</div>`;
+  }).join("");
+  const note = state.periodType === "month" ? "" : `<div class="period-pop-note">таблицы — последний месяц интервала</div>`;
+  return `<div class="period-pop-nav"><button type="button" class="dm-icon-btn" style="width:32px;height:32px" data-period-step="${prev ? escapeHtml(prev.value) : ""}" ${prev ? "" : "disabled"} aria-label="Предыдущий период">‹</button><div class="period-pop-title">${escapeHtml(current.title)}</div><button type="button" class="dm-icon-btn" style="width:32px;height:32px" data-period-step="${next ? escapeHtml(next.value) : ""}" ${next ? "" : "disabled"} aria-label="Следующий период">›</button></div><div class="period-pop-range">${escapeHtml(current.fromLabel)} — ${escapeHtml(current.toLabel)}</div><div class="period-months">${months}</div>${note}`;
+}
+
+function renderChrome() {
+  document.querySelectorAll("#period-types button").forEach((el) => {
+    el.setAttribute("data-on", el.dataset.type === state.periodType ? "true" : "false");
+  });
+  const year = dataYear(window.DEMO.meta.asOf);
+  const options = rangeOptions(state.periodType, window.DEMO.meta.periods || [], year);
+  const current = options.find((item) => item.value === state.period) || options[0];
+  document.getElementById("period-field-label").textContent = rangeFieldLabel(state.periodType);
+  const button = document.getElementById("period-btn");
+  button.textContent = current ? current.title : "нет периодов №4";
+  button.disabled = !current;
+  const pop = document.getElementById("period-pop");
+  if (!state.pickerOpen || !current) {
+    pop.hidden = true;
+    pop.innerHTML = "";
+    return;
+  }
+  const box = button.getBoundingClientRect();
+  pop.hidden = false;
+  pop.style.top = `${box.bottom + 8}px`;
+  pop.style.left = `${box.left}px`;
+  pop.innerHTML = pickerHtml(options, current);
 }
 
 function render() {
+  renderChrome();
   const root = document.getElementById("root");
   if (state.tab === "balance") root.innerHTML = renderBalance();
   else if (state.tab === "objects") root.innerHTML = renderObjects();
   else if (state.tab === "payroll") root.innerHTML = renderPayroll();
   else root.innerHTML = renderPrices();
+}
+
+function setPeriod(period, periodType) {
+  if (periodType) state.periodType = periodType;
+  state.period = period;
+  state.lineId = null;
+  state.pickerOpen = false;
+  render();
 }
 
 function setTheme(theme) {
@@ -487,17 +807,18 @@ function setTheme(theme) {
 
 function boot() {
   const demo = window.DEMO;
-  if (!demo) {
+  if (!demo || !demo.balances) {
     document.getElementById("root").textContent = "Не загрузился data.js";
     return;
   }
+  const periods = demo.meta.periods || [];
+  const year = dataYear(demo.meta.asOf);
+  state.period = snapPeriod(state.periodType, state.period, periods, year);
   const asOf = demo.meta.asOf ? new Date(demo.meta.asOf) : null;
   const stamp = asOf
     ? asOf.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
     : "снимок";
   document.getElementById("freshness").textContent = `обновлено ${stamp}`;
-  const select = document.getElementById("period-select");
-  select.innerHTML = (demo.meta.periods || []).map((item) => `<option value="${escapeHtml(item)}" ${item === demo.period ? "selected" : ""}>${escapeHtml(item)}</option>`).join("");
   document.getElementById("tabs").addEventListener("click", (event) => {
     const btn = event.target.closest("[data-tab]");
     if (!btn) return;
@@ -508,13 +829,50 @@ function boot() {
   document.getElementById("period-types").addEventListener("click", (event) => {
     const btn = event.target.closest("button");
     if (!btn) return;
-    document.querySelectorAll("#period-types button").forEach((el) => el.setAttribute("data-on", el === btn ? "true" : "false"));
+    state.periodType = btn.dataset.type;
+    state.period = snapPeriod(state.periodType, state.period, periods, year);
+    state.lineId = null;
+    state.pickerOpen = false;
+    render();
+  });
+  document.getElementById("period-btn").addEventListener("click", () => {
+    state.pickerOpen = !state.pickerOpen;
+    render();
+  });
+  document.getElementById("period-pop").addEventListener("click", (event) => {
+    const step = event.target.closest("[data-period-step]");
+    if (!step || step.disabled || !step.dataset.periodStep) return;
+    setPeriod(step.dataset.periodStep);
+  });
+  document.addEventListener("mousedown", (event) => {
+    if (!state.pickerOpen) return;
+    const node = event.target;
+    if (document.getElementById("period-btn").contains(node) || document.getElementById("period-pop").contains(node)) return;
+    state.pickerOpen = false;
+    render();
+  });
+  document.getElementById("city-select").addEventListener("change", (event) => {
+    state.city = event.target.value;
+    render();
+  });
+  document.getElementById("kind-select").addEventListener("change", (event) => {
+    state.expenseKind = event.target.value;
+    render();
+  });
+  document.getElementById("channel-select").addEventListener("change", (event) => {
+    state.channel = event.target.value;
+    render();
   });
   document.getElementById("theme-toggle").addEventListener("click", () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     setTheme(next);
   });
   document.getElementById("root").addEventListener("click", (event) => {
+    const chart = event.target.closest("[data-chart-period]");
+    if (chart) {
+      setPeriod(chart.dataset.chartPeriod, "month");
+      return;
+    }
     const line = event.target.closest("[data-line]");
     if (line) {
       state.lineId = line.dataset.line;
@@ -539,6 +897,16 @@ function boot() {
       render();
       return;
     }
+    const sort = event.target.closest("[data-house-sort]");
+    if (sort) {
+      const col = sort.dataset.houseSort;
+      const current = state.houseSort;
+      if (!current || current.col !== col) state.houseSort = { col, dir: "asc" };
+      else if (current.dir === "asc") state.houseSort = { col, dir: "desc" };
+      else state.houseSort = null;
+      render();
+      return;
+    }
     const house = event.target.closest("[data-house]");
     if (house) {
       state.house = house.dataset.house;
@@ -556,6 +924,14 @@ function boot() {
       state.expandedRoles[name] = !state.expandedRoles[name];
       render();
     }
+  });
+  document.getElementById("root").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const role = event.target.closest("[data-role]");
+    if (!role) return;
+    event.preventDefault();
+    state.expandedRoles[role.dataset.role] = !state.expandedRoles[role.dataset.role];
+    render();
   });
   render();
 }
